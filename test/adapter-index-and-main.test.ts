@@ -1,7 +1,12 @@
+import { mkdtemp, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import { createAdapters } from "../src/adapters/index.js";
-import { parseConfigPath } from "../src/main.js";
+import { isEntrypoint, parseConfigPath } from "../src/main.js";
 import type { AppConfig } from "../src/types.js";
 
 describe("createAdapters", () => {
@@ -89,5 +94,31 @@ describe("parseConfigPath", () => {
   it("falls back to project config.yml", () => {
     const result = parseConfigPath([]);
     expect(result.endsWith("/config.yml")).toBe(true);
+  });
+});
+
+describe("isEntrypoint", () => {
+  it("recognizes the script when it is started through the symlink npm creates for a bin", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "mcp-gateway-lite-bin-"));
+    const script = path.join(dir, "main.js");
+    const link = path.join(dir, "mcp-gateway-lite");
+    await writeFile(script, "");
+    await symlink(script, link);
+    const moduleUrl = pathToFileURL(script).href;
+
+    expect(isEntrypoint(link, moduleUrl)).toBe(true);
+    expect(isEntrypoint(script, moduleUrl)).toBe(true);
+  });
+
+  it("stays false when the module is imported by another script", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "mcp-gateway-lite-bin-"));
+    const script = path.join(dir, "main.js");
+    const other = path.join(dir, "other.js");
+    await writeFile(script, "");
+    await writeFile(other, "");
+
+    expect(isEntrypoint(other, pathToFileURL(script).href)).toBe(false);
+    expect(isEntrypoint(path.join(dir, "missing.js"), pathToFileURL(script).href)).toBe(false);
+    expect(isEntrypoint(undefined, pathToFileURL(script).href)).toBe(false);
   });
 });

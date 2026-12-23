@@ -18,6 +18,10 @@ Upgrade from 0.1.x: every earlier version lets unauthenticated requests through 
 - Audit logs below `full` no longer include backend error text, which can quote row values.
 - Refreshed dependencies within their declared ranges to clear 68 production advisories reported by `pnpm audit --prod`, mostly in `hono`, `@hono/node-server` and the `express` tree pulled in by `@modelcontextprotocol/sdk`, plus `fast-uri` under `fastify`. `hono` is now 4.13.18 and `@hono/node-server` 2.1.8, a major version the SDK declares support for.
 
+### Fixed
+
+- The installed `mcp-gateway-lite` command and `npx mcp-gateway-lite` exited without starting the server. npm links the bin as a symlink and the entrypoint check compared it with the real file path.
+
 ### Added
 
 - `security.queryTimeoutMs` (default 30000) cancels long Postgres and ClickHouse queries on the server and fails a long Redis call for the caller.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -53,10 +54,14 @@ export async function main(): Promise<void> {
   );
 }
 
-const isEntrypoint =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// npm installs the bin as a symlink, so argv[1] is the link while import.meta.url is the real file.
+export function isEntrypoint(scriptPath: string | undefined, moduleUrl: string): boolean {
+  if (!scriptPath || !existsSync(scriptPath)) {
+    return false;
+  }
+  return realpathSync(scriptPath) === fileURLToPath(moduleUrl);
+}
 
-if (isEntrypoint) {
+if (isEntrypoint(process.argv[1], import.meta.url)) {
   await main();
 }
