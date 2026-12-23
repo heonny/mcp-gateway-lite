@@ -32,6 +32,7 @@
     "mcp-gateway-lite": "dist/main.js"
   },
   "type": "module",
+  "packageManager": "pnpm@12.30.1",
   "engines": {
     "node": ">=22.0.0"
   },
@@ -50,28 +51,28 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@clickhouse/client": "^1.25.0",
-    "@fastify/rate-limit": "^11.2.2",
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "fastify": "^5.12.8",
+    "@clickhouse/client": "^1.26.0",
+    "@fastify/rate-limit": "^11.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "fastify": "^5.12.10",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "prom-client": "^15.1.3",
-    "redis": "^6.3.1",
+    "redis": "^6.4.0",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
-    "@vitest/coverage-v8": "^5.1.0",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0",
-    "prettier": "^3.10.1",
-    "tsx": "^4.23.15",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.72.2",
-    "vitest": "^5.1.0"
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
   }
 }

@@ -1,10 +1,10 @@
 FROM node:26-alpine AS build
 WORKDIR /app
 
-# node:26 images no longer bundle corepack. Pinned to the pnpm that wrote pnpm-lock.yaml; keep in sync with CI.
-RUN npm install -g pnpm@10.34.9
+# node:26 images no longer bundle corepack. Keep in sync with packageManager in package.json.
+RUN npm install -g pnpm@12.30.1
 
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 COPY . .
