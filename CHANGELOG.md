@@ -29,6 +29,7 @@ Upgrade from 0.1.x: every earlier version lets unauthenticated requests through 
 - The SQL guard accepts leading comments, parentheses, `VALUES` and semicolons inside literals. Multi-statement input is rejected by the database instead of by a `;` search.
 - The ClickHouse client timeout follows `security.queryTimeoutMs` instead of a fixed 5 seconds.
 - The MCP server version reported to clients comes from `package.json`.
+- The build compiles with TypeScript 7.1. The `typescript` name is aliased to `@typescript/typescript6` because typescript-eslint 8 still needs the TypeScript 6 API.
 - Updated to pnpm 12 and the latest dependency releases. Agent skills shipped inside `@clickhouse/client` are denied in `pnpm-workspace.yaml`.
 - CI actions are pinned to commit SHAs, the workflow token is read-only, and CI fails on a production advisory.
 
