@@ -5,6 +5,8 @@ import type { AdapterInstance, QueryLimits, RedisAdapterConfig, ToolExecutionCon
 import { toToolContent } from "./resultLimit.js";
 import { validateRedisCommand } from "./redisGuards.js";
 
+const connectTimeoutMs = 5000;
+
 function normalizeRedisResult(result: unknown): string {
   return JSON.stringify(result, null, 2);
 }
@@ -35,6 +37,7 @@ export function createRedisAdapter(name: string, config: RedisAdapterConfig, lim
     url: string;
     password?: string;
     RESP: 2;
+    disableOfflineQueue: true;
     socket: {
       connectTimeout: number;
       reconnectStrategy: (retries: number) => number | false;
@@ -45,8 +48,11 @@ export function createRedisAdapter(name: string, config: RedisAdapterConfig, lim
     // which turns HGETALL into an object and ZRANGE WITHSCORES into pairs, changing both the
     // output and resultCount; RESP2 keeps the flat-array shapes the tool returned under redis v5.
     RESP: 2,
+    // The default queues commands while disconnected, so every call and the health check
+    // hung for as long as Redis stayed unreachable. Rejecting them lets callers see the outage.
+    disableOfflineQueue: true,
     socket: {
-      connectTimeout: 5000,
+      connectTimeout: connectTimeoutMs,
       reconnectStrategy: (retries) => Math.min(retries * 200, 5000),
     },
   };
@@ -65,6 +71,17 @@ export function createRedisAdapter(name: string, config: RedisAdapterConfig, lim
     process.stderr.write(`[redis:${name}] initial connect failed: ${message}\n`);
     return undefined;
   });
+  // connect() keeps retrying and stays pending until Redis is reachable, so requests wait for
+  // the initial connection only until this long after the adapter was created.
+  const initialConnection = Promise.race([
+    connectPromise,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, connectTimeoutMs).unref();
+    }),
+  ]);
+  // A Redis that keeps the socket open but stops answering would otherwise hold the health check
+  // until TCP gives up, because the default timeout does not cover a command already sent.
+  const healthClient = client.withCommandOptions({ timeout: connectTimeoutMs, rejectInFlight: true });
 
   return {
     name,
@@ -91,7 +108,7 @@ export function createRedisAdapter(name: string, config: RedisAdapterConfig, lim
           }
 
           try {
-            await connectPromise;
+            await initialConnection;
             // Without rejectInFlight the timeout only covers a command still waiting to be written.
             // Redis keeps running a command that was already sent; only the caller is released.
             const result = await client.sendCommand(tokens, { timeout: limits.timeoutMs, rejectInFlight: true });
@@ -120,8 +137,8 @@ export function createRedisAdapter(name: string, config: RedisAdapterConfig, lim
     async healthCheck() {
       const startedAt = Date.now();
       try {
-        await connectPromise;
-        const [pong, dbSize] = await Promise.all([client.ping(), client.dbSize()]);
+        await initialConnection;
+        const [pong, dbSize] = await Promise.all([healthClient.ping(), healthClient.dbSize()]);
         return {
           ok: true,
           latencyMs: Date.now() - startedAt,

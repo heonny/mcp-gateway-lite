@@ -5,6 +5,7 @@ const sendCommandMock = vi.fn();
 const pingMock = vi.fn();
 const dbSizeMock = vi.fn();
 const quitMock = vi.fn();
+const withCommandOptionsMock = vi.fn(() => ({ ping: pingMock, dbSize: dbSizeMock }));
 const onMock = vi.fn<(event: string, handler: (err: Error) => void) => void>();
 
 const createClientMock = vi.hoisted(() => vi.fn());
@@ -16,6 +17,7 @@ vi.mock("redis", () => ({
     ping: pingMock,
     dbSize: dbSizeMock,
     quit: quitMock,
+    withCommandOptions: withCommandOptionsMock,
     on: onMock,
     isOpen: true,
   })),
@@ -68,6 +70,32 @@ describe("createRedisAdapter", () => {
     quitMock.mockReset();
     onMock.mockReset();
     connectMock.mockResolvedValue(undefined);
+  });
+
+  it("rejects commands instead of queueing them while disconnected", () => {
+    captureTool();
+    expect(createClientMock).toHaveBeenLastCalledWith(expect.objectContaining({ disableOfflineQueue: true }));
+  });
+
+  it("times out health commands that were already sent", () => {
+    captureTool();
+    expect(withCommandOptionsMock).toHaveBeenLastCalledWith({ timeout: 5000, rejectInFlight: true });
+  });
+
+  it("answers the health check when the first connect never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      connectMock.mockReturnValue(new Promise(() => {}));
+      pingMock.mockRejectedValue(new Error("The client is closed"));
+      dbSizeMock.mockRejectedValue(new Error("The client is closed"));
+      const { adapter } = captureTool();
+
+      const health = adapter.healthCheck();
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(health).resolves.toMatchObject({ ok: false, error: "The client is closed" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("pins RESP2 so raw replies keep their flat-array shape", () => {

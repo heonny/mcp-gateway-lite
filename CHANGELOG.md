@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `/health` and Redis tool calls no longer hang while Redis is unreachable or connected but not answering. Commands are rejected instead of queued for reconnection, requests wait for the initial connection until at most 5 seconds after startup, and health commands time out after 5 seconds.
+
 ## [0.2.0] - 2026-12-23
 
 Upgrade from 0.1.x: every earlier version lets unauthenticated requests through (first item below).
