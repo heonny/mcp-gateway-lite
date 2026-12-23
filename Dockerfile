@@ -14,6 +14,10 @@ RUN pnpm prune --prod
 FROM node:26-alpine
 WORKDIR /app
 
+# The node image can lag behind Alpine's security fixes: on 2026-12-23 it still shipped a
+# busybox with four CVEs that the Alpine repository had already patched.
+RUN apk upgrade --no-cache
+
 # The runtime only runs node, and the healthcheck uses node's fetch. The bundled npm
 # carried every HIGH trivy finding in this image (2026-11-20), so it is removed.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
