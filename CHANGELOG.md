@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-23
 
 Upgrade from 0.1.x: every earlier version lets unauthenticated requests through (first item below).
 
