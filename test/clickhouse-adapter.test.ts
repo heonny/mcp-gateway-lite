@@ -15,6 +15,8 @@ vi.mock("@clickhouse/client", () => ({
 
 import { createClickHouseAdapter } from "../src/adapters/clickhouseAdapter.js";
 
+const limits = { timeoutMs: 30000, maxRows: 10000 };
+
 function captureTool() {
   const adapter = createClickHouseAdapter("clickhouse", {
     type: "clickhouse",
@@ -26,7 +28,7 @@ function captureTool() {
     userEnv: "CLICKHOUSE_USER",
     passwordEnv: "CLICKHOUSE_PASSWORD",
     protocol: "http",
-  });
+  }, limits);
   const handlers = new Map<string, (args: { sql: string }) => Promise<unknown>>();
   adapter.registerTools(
     {
@@ -67,6 +69,58 @@ describe("createClickHouseAdapter", () => {
     expect(result).toMatchObject({
       content: [{ type: "text", text: JSON.stringify([{ answer: 42 }], null, 2) }],
     });
+  });
+
+  it("runs every query read-only with time and row limits", async () => {
+    queryMock.mockResolvedValue({ json: jsonMock });
+    jsonMock.mockResolvedValue([]);
+    const { handler } = captureTool();
+    await handler({ sql: "SELECT 1" });
+    expect(queryMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clickhouse_settings: {
+          readonly: "1",
+          max_execution_time: 30,
+          max_result_rows: "10001",
+          result_overflow_mode: "break",
+        },
+      }),
+    );
+  });
+
+  it.each([
+    [1, {}],
+    [2, { max_execution_time: 30, max_result_rows: "10001", result_overflow_mode: "break" }],
+  ])("sends only the settings an account with readonly=%i may change", async (accountReadonly, expected) => {
+    queryMock.mockResolvedValue({ json: jsonMock });
+    jsonMock.mockResolvedValueOnce([{ readonly: accountReadonly }]).mockResolvedValue([]);
+    const { handler } = captureTool();
+    await handler({ sql: "SELECT 1" });
+    expect(queryMock).toHaveBeenLastCalledWith(expect.objectContaining({ clickhouse_settings: expected }));
+  });
+
+  it("asks for the account's readonly level once and again after a failure", async () => {
+    queryMock.mockRejectedValueOnce(new Error("down")).mockResolvedValue({ json: jsonMock });
+    jsonMock.mockResolvedValue([{ readonly: 0 }]);
+    const { handler } = captureTool();
+    await expect(handler({ sql: "SELECT 1" })).resolves.toMatchObject({ isError: true });
+    await handler({ sql: "SELECT 1" });
+    await handler({ sql: "SELECT 1" });
+    const probes = queryMock.mock.calls.filter(
+      (call) => (call[0] as { query: string }).query === "SELECT getSetting('readonly') AS readonly",
+    );
+    expect(probes).toHaveLength(2);
+  });
+
+  it("truncates results beyond the row limit and says so", async () => {
+    queryMock.mockResolvedValue({ json: jsonMock });
+    jsonMock.mockResolvedValue(Array.from({ length: 10001 }, (_, n) => ({ n })));
+    const { handler } = captureTool();
+    const result = (await handler({ sql: "SELECT number FROM numbers(20000)" })) as {
+      content: Array<{ text: string }>;
+    };
+    expect(JSON.parse(result.content[0]!.text)).toHaveLength(10000);
+    expect(result.content[1]?.text).toBe("Result truncated to the first 10000 rows.");
   });
 
   it("reports health and closes client", async () => {
@@ -116,11 +170,11 @@ describe("createClickHouseAdapter", () => {
       database: "default",
       userEnv: "CLICKHOUSE_USER",
       passwordEnv: "CLICKHOUSE_PASSWORD",
-    });
+    }, limits);
     expect(createClientMock.mock.lastCall?.[0]).toEqual({
       url: "http://localhost:8123",
       database: "default",
-      request_timeout: 5000,
+      request_timeout: 31000,
     });
   });
 });

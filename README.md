@@ -146,6 +146,10 @@ auth:
 
 security:
   queryLogLevel: redacted
+  queryTimeoutMs: 30000
+  maxResultRows: 10000
+  allowedHosts: []
+  allowedOrigins: []
   rateLimit:
     enabled: true
     windowMs: 60000
@@ -175,6 +179,11 @@ adapters:
 - 최종 라우트는 `/{server.endpoint}/{adapter.path}` 형태로 조합됩니다.
 - 시크릿은 YAML에 직접 쓰지 말고 `*Env`로 참조합니다.
 - 활성화된 adapter끼리는 같은 `path`를 사용할 수 없습니다.
+- `security.queryTimeoutMs`를 넘긴 Postgres, ClickHouse 쿼리는 서버에서 취소됩니다. Redis 명령은 호출만 오류로 끝나고 서버에서는 계속 실행됩니다.
+- `security.maxResultRows`를 넘는 결과는 앞부분만 반환하고, 잘렸다는 안내를 응답에 덧붙입니다. Redis는 응답 배열의 최상위 원소 수로 셉니다.
+- `security.allowedHosts`가 비어 있으면 `Host` 헤더를 검사하지 않습니다. 값을 넣으면 목록에 없는 `Host`는 403으로 거부합니다. 포트 없이 적으면 모든 포트에 일치합니다. health check와 metrics 수집기가 쓰는 `Host`도 넣어야 합니다. 포함된 `docker-compose.yml`의 healthcheck는 `127.0.0.1`을 씁니다.
+- `Origin` 헤더가 있는 요청은 `security.allowedOrigins`에 있는 origin이 아니면 403으로 거부합니다. 게이트웨이는 CORS 응답 헤더를 보내지 않으므로, 브라우저에서 다른 origin으로 호출하려면 앞단 proxy에서 CORS를 처리해야 합니다.
+- ClickHouse 계정 프로필에 `readonly=1`이 걸려 있으면 계정이 설정 변경을 거부하므로 게이트웨이는 시간과 행 수 제한을 보내지 않습니다. 이 경우 제한은 계정 프로필에 두세요.
 
 전체 예시는 [`config.example.yml`](./config.example.yml)을 참고하세요.
 
@@ -190,7 +199,7 @@ Authorization: Bearer <token>
 
 - `/mcp/*`: protected
 - `/metrics`: protected
-- `/health`: public
+- `/health`: public. 단, adapter별 상세 정보는 유효한 token이 있을 때만 반환합니다.
 
 관련 설정:
 
@@ -213,7 +222,7 @@ Streamable HTTP MCP endpoint입니다.
 
 ### `GET /health`
 
-서비스와 adapter 상태를 JSON으로 반환합니다.
+서비스와 adapter 상태를 JSON으로 반환합니다. token 없이 호출하면 adapter별 `ok`만 반환하고, 유효한 token이 있으면 아래처럼 `latencyMs`, `details`, `error`까지 반환합니다.
 
 ```json
 {
@@ -256,6 +265,8 @@ Prometheus text format metrics를 반환합니다.
 - `full`: 쿼리 또는 명령 원문 기록
 - `disable`: 감사 로그 비활성화
 
+backend가 돌려준 오류 문구에는 데이터 값이 들어갈 수 있어 `full`에서만 기록합니다.
+
 권장값:
 
 - development: `redacted`
@@ -265,7 +276,7 @@ Prometheus text format metrics를 반환합니다.
 ## Security
 
 - bearer token이나 backend password를 커밋하지 마세요.
-- backend별 read-only 전용 계정을 사용하세요.
+- backend별 read-only 전용 계정을 사용하세요. 게이트웨이는 Postgres 쿼리를 `READ ONLY` 트랜잭션에서, ClickHouse 쿼리를 `readonly=1`로 실행하지만, `pg_terminate_backend` 같은 함수 호출은 계정 권한으로만 막을 수 있습니다.
 - 운영에서는 `queryLogLevel`을 `redacted` 또는 `minimal`로 유지하세요.
 - reverse proxy 또는 신뢰된 네트워크 경계 뒤에 두세요.
 - Redis allowlist는 실제 워크로드에 맞게 검토하세요.

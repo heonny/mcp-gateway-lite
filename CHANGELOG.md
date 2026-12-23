@@ -2,11 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.2.0] - Unreleased
+
+Upgrade from 0.1.x: every earlier version lets unauthenticated requests through (first item below).
 
 ### Security
 
+- Fixed an authentication bypass. A percent-encoded path such as `/%6dcp/<adapter>` or `/%6detrics` reached its handler without a bearer token, because the check compared the raw URL while the router matched the decoded path. Authentication is now attached to each route.
+- Postgres queries run in a `READ ONLY` transaction over the extended protocol and are always rolled back. Data-modifying CTEs, `SELECT INTO`, `EXPLAIN ANALYZE` on a write and `nextval()` passed the keyword guard before. Session settings changed by one request no longer stay on the pooled connection.
+- ClickHouse queries run with `readonly=1`, so the server rejects `SETTINGS` overrides and anything that is not a read. Accounts whose profile already sets `readonly` keep working: the gateway sends only the settings such an account may change.
+- `/health` returns per-adapter details (backend user, address, port, error text) only to authenticated callers.
+- Requests with an `Origin` header are rejected unless listed in `security.allowedOrigins`, and `security.allowedHosts` can restrict the `Host` header.
+- Bearer tokens are compared in constant time.
+- 5xx responses no longer include the internal error message, and 4xx responses carry their own status text instead of `Internal Server Error`.
+- Audit logs below `full` no longer include backend error text, which can quote row values.
 - Refreshed dependencies within their declared ranges to clear 68 production advisories reported by `pnpm audit --prod`, mostly in `hono`, `@hono/node-server` and the `express` tree pulled in by `@modelcontextprotocol/sdk`, plus `fast-uri` under `fastify`. `hono` is now 4.13.18 and `@hono/node-server` 2.1.8, a major version the SDK declares support for.
+
+### Added
+
+- `security.queryTimeoutMs` (default 30000) cancels long Postgres and ClickHouse queries on the server and fails a long Redis call for the caller.
+- `security.maxResultRows` (default 10000) caps returned rows, or the top-level elements of a Redis array reply; a truncated response says so.
+- `security.allowedHosts` and `security.allowedOrigins`.
+
+### Changed
+
+- The SQL guard accepts leading comments, parentheses, `VALUES` and semicolons inside literals. Multi-statement input is rejected by the database instead of by a `;` search.
+- The ClickHouse client timeout follows `security.queryTimeoutMs` instead of a fixed 5 seconds.
+- The MCP server version reported to clients comes from `package.json`.
+- Updated to pnpm 12 and the latest dependency releases. Agent skills shipped inside `@clickhouse/client` are denied in `pnpm-workspace.yaml`.
+- CI actions are pinned to commit SHAs, the workflow token is read-only, and CI fails on a production advisory.
 
 ## [0.1.1] - 2026-04-06
 

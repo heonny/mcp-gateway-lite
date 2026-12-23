@@ -19,8 +19,17 @@ export interface AuthConfig {
   protectHealth: boolean;
 }
 
+export interface QueryLimits {
+  timeoutMs: number;
+  maxRows: number;
+}
+
 export interface SecurityConfig {
   queryLogLevel: QueryLogLevel;
+  queryTimeoutMs: number;
+  maxResultRows: number;
+  allowedHosts: string[];
+  allowedOrigins: string[];
   rateLimit: {
     enabled: boolean;
     windowMs: number;

@@ -13,13 +13,15 @@ export function writeQueryAudit(
     return;
   }
 
+  // Backend error text can quote row values, so outside "full" only the gateway's own guard messages are logged.
+  const errorMessage = level === "full" || audit.status === "blocked" ? audit.errorMessage : undefined;
   const basePayload = {
     adapter: adapterName,
     tool: audit.tool,
     status: audit.status,
     durationMs: audit.durationMs,
     resultCount: audit.resultCount,
-    errorMessage: audit.errorMessage,
+    errorMessage,
   };
 
   if (level === "minimal") {

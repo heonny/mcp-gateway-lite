@@ -8,9 +8,19 @@ describe("validateReadOnlySql", () => {
     expect(() => validateReadOnlySql("SELECT * FROM users")).not.toThrow();
   });
 
-  it("blocks multi-statement sql", () => {
-    expect(() => validateReadOnlySql("SELECT 1; SELECT 2")).toThrow("Multiple SQL statements");
-  });
+  it.each(["select ';' as s", "/* note */ select 1", "-- note\nselect 1", "(select 1)", "VALUES (1)", "  with t as (select 1) select * from t"])(
+    "allows %s",
+    (sql) => {
+      expect(() => validateReadOnlySql(sql)).not.toThrow();
+    },
+  );
+
+  it.each(["selection", "/* select */ delete from t", "-- select\ndrop table t", "(delete from t)", ""])(
+    "blocks %s",
+    (sql) => {
+      expect(() => validateReadOnlySql(sql)).toThrow("Only read-only SQL statements");
+    },
+  );
 
   it("blocks write statements", () => {
     expect(() => validateReadOnlySql("DELETE FROM users")).toThrow("Only read-only SQL statements");

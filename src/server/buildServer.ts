@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { STATUS_CODES } from "node:http";
 
 import rateLimit from "@fastify/rate-limit";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { LogController, type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 
 import { createApiKeyAuthenticator } from "../auth/apiKey.js";
 import { loadBearerToken } from "../config/loadConfig.js";
@@ -11,6 +12,7 @@ import { writeQueryAudit } from "../logging/queryAudit.js";
 import type { MetricsRegistry } from "../metrics/registry.js";
 import type { AdapterInstance, AdapterHealthStatus, AppConfig, RequestAudit, ToolExecutionContext } from "../types.js";
 import { buildRoutePath, normalizeRouteSegment } from "../utils/paths.js";
+import { packageVersion } from "../version.js";
 
 export interface BuildServerOptions {
   config: AppConfig;
@@ -24,25 +26,35 @@ interface HealthResponse {
     name: string;
     endpoint: string;
   };
-  adapters: Record<string, AdapterHealthStatus>;
+  adapters: Record<string, AdapterHealthStatus | Pick<AdapterHealthStatus, "ok">>;
 }
 
-function shouldAuthenticate(path: string, config: AppConfig): boolean {
-  const normalizedPath = path.split("?")[0] ?? path;
-  const mcpBase = `/${normalizeRouteSegment(config.server.endpoint)}/`;
-  if (normalizedPath.startsWith(mcpBase)) {
+function hostnameOf(hostHeader: string): string {
+  return hostHeader.replace(/:\d+$/u, "");
+}
+
+function isHostAllowed(hostHeader: string | undefined, allowedHosts: string[]): boolean {
+  if (allowedHosts.length === 0) {
     return true;
   }
-
-  if (config.auth.protectMetrics && normalizedPath === config.observability.metricsPath) {
-    return true;
+  if (!hostHeader) {
+    return false;
   }
 
-  if (config.auth.protectHealth && normalizedPath === config.observability.healthPath) {
-    return true;
-  }
+  const host = hostHeader.toLowerCase();
+  return allowedHosts.some((allowed) => {
+    const candidate = allowed.toLowerCase();
+    return candidate === host || candidate === hostnameOf(host);
+  });
+}
 
-  return false;
+function summarizeHealth(health: HealthResponse): HealthResponse {
+  return {
+    ...health,
+    adapters: Object.fromEntries(
+      Object.entries(health.adapters).map(([name, status]) => [name, { ok: status.ok }]),
+    ),
+  };
 }
 
 async function collectHealth(
@@ -78,7 +90,7 @@ export async function buildServer({ config, adapters, metrics }: BuildServerOpti
     },
     bodyLimit: parseBodyLimit(config.server.requestBodyLimit),
     requestTimeout: config.server.requestTimeoutMs,
-    disableRequestLogging: true,
+    logController: new LogController({ disableRequestLogging: true }),
     genReqId: () => randomUUID(),
   });
 
@@ -97,9 +109,23 @@ export async function buildServer({ config, adapters, metrics }: BuildServerOpti
     token: loadBearerToken(config),
   });
 
+  // Auth is attached per route. Comparing request.url against route prefixes let
+  // percent-encoded paths such as /%6dcp/<adapter> reach a handler unauthenticated,
+  // because the router decodes the path before matching.
+  const requireAuth = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    await authenticator.authenticate(request, reply);
+  };
+
   app.addHook("onRequest", async (request, reply) => {
-    if (shouldAuthenticate(request.url, config)) {
-      await authenticator.authenticate(request, reply);
+    if (!isHostAllowed(request.headers.host, config.security.allowedHosts)) {
+      await reply.code(403).send({ error: "Forbidden", message: "Host is not allowed." });
+      return;
+    }
+
+    // Only browsers send Origin, so an unlisted one means a cross-site or DNS-rebinding page.
+    const origin = request.headers.origin;
+    if (origin !== undefined && !config.security.allowedOrigins.includes(origin)) {
+      await reply.code(403).send({ error: "Forbidden", message: "Origin is not allowed." });
     }
   });
 
@@ -112,34 +138,53 @@ export async function buildServer({ config, adapters, metrics }: BuildServerOpti
   });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    request.log.error({ err: error }, "request failed");
-    void reply.code(error.statusCode && error.statusCode >= 400 ? error.statusCode : 500).send({
-      error: "Internal Server Error",
-      message: error.message,
-    });
-  });
-
-  app.get(config.observability.healthPath, async (_request, reply) => {
-    const health = await collectHealth(config.server.endpoint, adapters, metrics);
-    await reply.code(health.ok ? 200 : 503).send(health);
-  });
-
-  app.get(config.observability.metricsPath, async (_request, reply) => {
-    if (!config.observability.metricsEnabled) {
-      await reply.code(404).send({ error: "Metrics disabled" });
+    const statusCode = error.statusCode ?? 500;
+    if (statusCode >= 400 && statusCode < 500) {
+      void reply.code(statusCode).send({
+        error: STATUS_CODES[statusCode] ?? "Bad Request",
+        message: error.message,
+      });
       return;
     }
 
-    reply.header("Content-Type", metrics.registry.contentType);
-    await reply.send(await metrics.registry.metrics());
+    request.log.error({ err: error }, "request failed");
+    void reply.code(500).send({
+      error: "Internal Server Error",
+      message: "The request could not be processed.",
+    });
   });
+
+  app.get(
+    config.observability.healthPath,
+    config.auth.protectHealth ? { onRequest: requireAuth } : {},
+    async (request, reply) => {
+      const health = await collectHealth(config.server.endpoint, adapters, metrics);
+      // Adapter details carry backend users, addresses and error text, so only an authenticated caller gets them.
+      const body = authenticator.isAuthorized(request) ? health : summarizeHealth(health);
+      await reply.code(health.ok ? 200 : 503).send(body);
+    },
+  );
+
+  app.get(
+    config.observability.metricsPath,
+    config.auth.protectMetrics ? { onRequest: requireAuth } : {},
+    async (_request, reply) => {
+      if (!config.observability.metricsEnabled) {
+        await reply.code(404).send({ error: "Metrics disabled" });
+        return;
+      }
+
+      reply.header("Content-Type", metrics.registry.contentType);
+      await reply.send(await metrics.registry.metrics());
+    },
+  );
 
   for (const adapter of adapters) {
     const routePath = buildRoutePath(config.server.endpoint, adapter.path);
-    app.post(routePath, async (request, reply) => {
+    app.post(routePath, { onRequest: requireAuth }, async (request, reply) => {
       const server = new McpServer({
         name: `mcp-gateway-lite-${adapter.name}`,
-        version: "0.1.0",
+        version: packageVersion,
       });
 
       const context: ToolExecutionContext = {
@@ -166,8 +211,7 @@ export async function buildServer({ config, adapters, metrics }: BuildServerOpti
 
       adapter.registerTools(server, context);
 
-      const transport = new StreamableHTTPServerTransport({
-      });
+      const transport = new StreamableHTTPServerTransport({});
 
       await server.connect(transport);
       await transport.handleRequest(request.raw, reply.raw, request.body);

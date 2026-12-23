@@ -27,6 +27,10 @@ describe("createAdapters", () => {
       },
       security: {
         queryLogLevel: "redacted",
+        queryTimeoutMs: 30000,
+        maxResultRows: 10000,
+        allowedHosts: [],
+        allowedOrigins: [],
         rateLimit: {
           enabled: false,
           windowMs: 60000,

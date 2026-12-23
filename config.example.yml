@@ -13,6 +13,13 @@ auth:
 
 security:
   queryLogLevel: redacted
+  queryTimeoutMs: 30000
+  maxResultRows: 10000
+  # Empty allowedHosts skips the Host check. When set, include the host your healthcheck
+  # uses, such as 127.0.0.1. Requests carrying an Origin header are rejected unless the
+  # origin is listed in allowedOrigins.
+  allowedHosts: []
+  allowedOrigins: []
   rateLimit:
     enabled: true
     windowMs: 60000

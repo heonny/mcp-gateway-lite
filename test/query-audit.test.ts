@@ -52,6 +52,41 @@ describe("writeQueryAudit", () => {
     );
   });
 
+  it.each(["redacted", "minimal"] as const)("drops backend error text at %s level", (level) => {
+    const logger = makeLogger();
+    writeQueryAudit(logger as never, "postgres", level, {
+      tool: "query",
+      text: "select 'secret-value'::int",
+      status: "error",
+      durationMs: 10,
+      errorMessage: 'invalid input syntax for type integer: "secret-value"',
+    });
+    const payload = logger.info.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.errorMessage).toBeUndefined();
+    expect(JSON.stringify(payload)).not.toContain("secret-value");
+  });
+
+  it("keeps guard messages and full-level error text", () => {
+    const logger = makeLogger();
+    writeQueryAudit(logger as never, "postgres", "redacted", {
+      tool: "query",
+      status: "blocked",
+      durationMs: 1,
+      errorMessage: "Only read-only SQL statements are allowed.",
+    });
+    writeQueryAudit(logger as never, "postgres", "full", {
+      tool: "query",
+      text: "select 1",
+      status: "error",
+      durationMs: 1,
+      errorMessage: "db down",
+    });
+    expect(logger.info.mock.calls[0]?.[0]).toMatchObject({
+      errorMessage: "Only read-only SQL statements are allowed.",
+    });
+    expect(logger.info.mock.calls[1]?.[0]).toMatchObject({ errorMessage: "db down" });
+  });
+
   it("writes minimal payloads without query metadata", () => {
     const logger = makeLogger();
     writeQueryAudit(logger as never, "postgres", "minimal", {

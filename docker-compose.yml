@@ -20,6 +20,8 @@ services:
     cap_drop:
       - ALL
     pids_limit: 256
+    # Postgres results are buffered before the row cap applies, so memory is bounded here.
+    mem_limit: 512m
     read_only: true
     tmpfs:
       - /tmp

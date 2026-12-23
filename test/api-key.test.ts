@@ -34,4 +34,31 @@ describe("createApiKeyAuthenticator", () => {
     await auth.authenticate({ headers: { authorization: "Bearer bad" } } as never, reply as never);
     expect(reply.code).toHaveBeenCalledWith(401);
   });
+
+  it("reports authorization without replying", () => {
+    const auth = createApiKeyAuthenticator({
+      enabled: true,
+      protectMetrics: true,
+      protectHealth: false,
+      token: "secret",
+    });
+
+    expect(auth.isAuthorized({ headers: { authorization: "Bearer secret" } } as never)).toBe(true);
+    expect(auth.isAuthorized({ headers: { authorization: "Bearer secre" } } as never)).toBe(false);
+    expect(auth.isAuthorized({ headers: { authorization: "Bearer secret-and-more" } } as never)).toBe(false);
+    expect(auth.isAuthorized({ headers: { authorization: "secret" } } as never)).toBe(false);
+    expect(auth.isAuthorized({ headers: {} } as never)).toBe(false);
+  });
+
+  it("rejects every request when no token is configured", () => {
+    const auth = createApiKeyAuthenticator({
+      enabled: true,
+      protectMetrics: true,
+      protectHealth: false,
+      token: null,
+    });
+
+    expect(auth.isAuthorized({ headers: { authorization: "Bearer " } } as never)).toBe(false);
+    expect(auth.isAuthorized({ headers: { authorization: "Bearer null" } } as never)).toBe(false);
+  });
 });

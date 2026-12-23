@@ -23,6 +23,8 @@ vi.mock("redis", () => ({
 
 import { createRedisAdapter } from "../src/adapters/redisAdapter.js";
 
+const limits = { timeoutMs: 30000, maxRows: 10000 };
+
 function captureTool(passwordEnv: string | null = "REDIS_PASSWORD") {
   const adapter = createRedisAdapter("redis", {
     type: "redis",
@@ -32,7 +34,7 @@ function captureTool(passwordEnv: string | null = "REDIS_PASSWORD") {
     port: 6379,
     db: 0,
     ...(passwordEnv ? { passwordEnv } : {}),
-  });
+  }, limits);
   const recordToolCall = vi.fn();
   const handlers = new Map<string, (args: { command: string }) => Promise<unknown>>();
   adapter.registerTools(
@@ -86,6 +88,22 @@ describe("createRedisAdapter", () => {
     expect(result).toMatchObject({
       content: [{ type: "text", text: JSON.stringify("value", null, 2) }],
     });
+  });
+
+  it("passes the query timeout to the command", async () => {
+    sendCommandMock.mockResolvedValue("value");
+    const { handler } = captureTool();
+    await handler({ command: "GET mykey" });
+    expect(sendCommandMock).toHaveBeenCalledWith(["GET", "mykey"], { timeout: 30000, rejectInFlight: true });
+  });
+
+  it("truncates array replies beyond the row limit and says so", async () => {
+    sendCommandMock.mockResolvedValue(Array.from({ length: 10001 }, (_, n) => `k${n}`));
+    const { handler, recordToolCall } = captureTool();
+    const result = (await handler({ command: "KEYS *" })) as { content: Array<{ text: string }> };
+    expect(JSON.parse(result.content[0]!.text)).toHaveLength(10000);
+    expect(result.content[1]?.text).toBe("Result truncated to the first 10000 elements.");
+    expect(recordToolCall).toHaveBeenCalledWith(expect.objectContaining({ resultCount: 10001 }));
   });
 
   it("reports health and closes client", async () => {

@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const queryMock = vi.fn();
+const poolQueryMock = vi.fn();
+const clientQueryMock = vi.fn();
+const releaseMock = vi.fn();
+const connectMock = vi.fn();
 const endMock = vi.fn();
 const onMock = vi.fn<(event: string, handler: (err: Error) => void) => void>();
 const poolOptions = vi.hoisted(() => [] as Array<{ connectionString: string; ssl: unknown }>);
 
 vi.mock("pg", () => ({
   Pool: class {
-    query = queryMock;
+    query = poolQueryMock;
+    connect = connectMock;
     end = endMock;
     on = onMock;
     constructor(options: { connectionString: string; ssl: unknown }) {
@@ -17,8 +21,9 @@ vi.mock("pg", () => ({
 }));
 
 import { createPostgresAdapter } from "../src/adapters/postgresAdapter.js";
+import type { PostgresAdapterConfig } from "../src/types.js";
 
-function captureTool(adapter = createPostgresAdapter("postgres", {
+const adapterConfig: PostgresAdapterConfig = {
   type: "postgres",
   enabled: true,
   path: "postgres",
@@ -27,7 +32,24 @@ function captureTool(adapter = createPostgresAdapter("postgres", {
   database: "app",
   userEnv: "POSTGRES_USER",
   passwordEnv: "POSTGRES_PASSWORD",
-})) {
+};
+const limits = { timeoutMs: 30000, maxRows: 3 };
+
+type Statement = string | { text: string; queryMode?: string };
+
+function isUserStatement(statement: Statement): statement is { text: string; queryMode?: string } {
+  return typeof statement !== "string";
+}
+
+function answerUserStatementWith(answer: () => Promise<unknown>) {
+  clientQueryMock.mockImplementation((statement: Statement) =>
+    isUserStatement(statement) ? answer() : Promise.resolve({ rows: [], rowCount: null }),
+  );
+}
+
+function captureTool() {
+  const adapter = createPostgresAdapter("postgres", adapterConfig, limits);
+  const recordToolCall = vi.fn();
   const handlers = new Map<string, (args: { sql: string }) => Promise<unknown>>();
   adapter.registerTools(
     {
@@ -39,75 +61,102 @@ function captureTool(adapter = createPostgresAdapter("postgres", {
       adapterName: "postgres",
       logger: { info: vi.fn(), error: vi.fn() } as never,
       queryLogLevel: "redacted",
-      recordToolCall: vi.fn(),
+      recordToolCall,
     },
   );
-  return { adapter, handler: handlers.get("query")! };
+  return { adapter, handler: handlers.get("query")!, recordToolCall };
 }
 
 describe("createPostgresAdapter", () => {
   beforeEach(() => {
     process.env.POSTGRES_USER = "user";
     process.env.POSTGRES_PASSWORD = "pass";
-    queryMock.mockReset();
+    poolQueryMock.mockReset();
+    clientQueryMock.mockReset();
+    releaseMock.mockReset();
+    connectMock.mockReset();
     endMock.mockReset();
     onMock.mockReset();
+    connectMock.mockResolvedValue({ query: clientQueryMock, release: releaseMock });
   });
 
   it("blocks write queries", async () => {
     const { handler } = captureTool();
     const result = await handler({ sql: "DELETE FROM users" });
     expect(result).toMatchObject({ isError: true });
-    expect(queryMock).not.toHaveBeenCalled();
+    expect(connectMock).not.toHaveBeenCalled();
   });
 
-  it("executes read-only queries", async () => {
-    queryMock.mockResolvedValue({ rows: [{ id: 1 }], rowCount: 1 });
+  it("runs the statement in a read-only transaction that is always rolled back", async () => {
+    answerUserStatementWith(() => Promise.resolve({ rows: [{ id: 1 }], rowCount: 1 }));
     const { handler } = captureTool();
     const result = await handler({ sql: "SELECT 1" });
+
     expect(result).toMatchObject({
       content: [{ type: "text", text: JSON.stringify([{ id: 1 }], null, 2) }],
     });
+    expect(clientQueryMock.mock.calls.map((call) => call[0] as Statement)).toEqual([
+      "BEGIN TRANSACTION READ ONLY",
+      "SET LOCAL statement_timeout = 30000",
+      { text: "SELECT 1", queryMode: "extended" },
+      "ROLLBACK",
+    ]);
+    expect(releaseMock).toHaveBeenCalledWith(undefined);
   });
 
-  it("returns errors when query execution fails", async () => {
-    queryMock.mockRejectedValue(new Error("db down"));
+  it("rolls back and releases the connection when the statement fails", async () => {
+    answerUserStatementWith(() => Promise.reject(new Error("cannot execute DELETE in a read-only transaction")));
     const { handler } = captureTool();
-    const result = await handler({ sql: "SELECT 1" });
-    expect(result).toMatchObject({ isError: true });
+    const result = await handler({ sql: "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d" });
+
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ text: "Query failed: cannot execute DELETE in a read-only transaction" }],
+    });
+    expect(clientQueryMock).toHaveBeenLastCalledWith("ROLLBACK");
+    expect(releaseMock).toHaveBeenCalledWith(undefined);
+  });
+
+  it("destroys the connection when the rollback fails", async () => {
+    clientQueryMock.mockImplementation((statement: Statement) =>
+      statement === "ROLLBACK"
+        ? Promise.reject(new Error("connection lost"))
+        : Promise.resolve({ rows: [], rowCount: 0 }),
+    );
+    const { handler } = captureTool();
+    await handler({ sql: "SELECT 1" });
+    expect(releaseMock).toHaveBeenCalledWith(expect.objectContaining({ message: "connection lost" }));
+  });
+
+  it("truncates results beyond the row limit and says so", async () => {
+    answerUserStatementWith(() =>
+      Promise.resolve({ rows: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }], rowCount: 4 }),
+    );
+    const { handler, recordToolCall } = captureTool();
+    const result = (await handler({ sql: "SELECT id FROM t" })) as { content: Array<{ text: string }> };
+
+    expect(JSON.parse(result.content[0]!.text)).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    expect(result.content[1]?.text).toBe("Result truncated to the first 3 rows.");
+    expect(recordToolCall).toHaveBeenCalledWith(expect.objectContaining({ resultCount: 4 }));
+  });
+
+  it("returns an error when no connection is available", async () => {
+    connectMock.mockRejectedValue(new Error("timeout exceeded when trying to connect"));
+    const { handler } = captureTool();
+    await expect(handler({ sql: "SELECT 1" })).resolves.toMatchObject({ isError: true });
   });
 
   it("reports health and closes pool", async () => {
-    queryMock.mockResolvedValueOnce({
-      rows: [{ database: "app", user_name: "user" }],
-    });
-    const adapter = createPostgresAdapter("postgres", {
-      type: "postgres",
-      enabled: true,
-      path: "postgres",
-      host: "localhost",
-      port: 5432,
-      database: "app",
-      userEnv: "POSTGRES_USER",
-      passwordEnv: "POSTGRES_PASSWORD",
-    });
+    poolQueryMock.mockResolvedValueOnce({ rows: [{ database: "app", user_name: "user" }] });
+    const { adapter } = captureTool();
     await expect(adapter.healthCheck()).resolves.toMatchObject({ ok: true });
     await adapter.close();
     expect(endMock).toHaveBeenCalledTimes(1);
   });
 
   it("reports unhealthy status on health failure", async () => {
-    queryMock.mockRejectedValue(new Error("unavailable"));
-    const adapter = createPostgresAdapter("postgres", {
-      type: "postgres",
-      enabled: true,
-      path: "postgres",
-      host: "localhost",
-      port: 5432,
-      database: "app",
-      userEnv: "POSTGRES_USER",
-      passwordEnv: "POSTGRES_PASSWORD",
-    });
+    poolQueryMock.mockRejectedValue(new Error("unavailable"));
+    const { adapter } = captureTool();
     await expect(adapter.healthCheck()).resolves.toMatchObject({ ok: false });
   });
 
@@ -124,7 +173,8 @@ describe("createPostgresAdapter", () => {
   });
 
   it("stringifies non-Error rejections", async () => {
-    queryMock.mockRejectedValue("connection reset");
+    connectMock.mockRejectedValue("connection reset");
+    poolQueryMock.mockRejectedValue("connection reset");
     const { adapter, handler } = captureTool();
     await expect(handler({ sql: "SELECT 1" })).resolves.toMatchObject({
       content: [{ type: "text", text: "Query failed: connection reset" }],
@@ -133,45 +183,16 @@ describe("createPostgresAdapter", () => {
   });
 
   it("falls back to the row count when pg reports no rowCount", async () => {
-    queryMock.mockResolvedValue({ rows: [{ id: 1 }, { id: 2 }], rowCount: null });
-    const recordToolCall = vi.fn();
-    const adapter = createPostgresAdapter("postgres", {
-      type: "postgres",
-      enabled: true,
-      path: "postgres",
-      host: "localhost",
-      port: 5432,
-      database: "app",
-      userEnv: "POSTGRES_USER",
-      passwordEnv: "POSTGRES_PASSWORD",
-    });
-    let handler: ((args: { sql: string }) => Promise<unknown>) | undefined;
-    adapter.registerTools(
-      {
-        tool(_name: string, _description: string, _schema: unknown, fn: typeof handler) {
-          handler = fn;
-        },
-      } as never,
-      { adapterName: "postgres", logger: {} as never, queryLogLevel: "redacted", recordToolCall },
-    );
-    await handler!({ sql: "SELECT id FROM t" });
+    answerUserStatementWith(() => Promise.resolve({ rows: [{ id: 1 }, { id: 2 }], rowCount: null }));
+    const { handler, recordToolCall } = captureTool();
+    await handler({ sql: "SELECT id FROM t" });
     expect(recordToolCall).toHaveBeenCalledWith(expect.objectContaining({ resultCount: 2 }));
   });
 
   it("enables ssl and tolerates missing credential env vars", () => {
     delete process.env.POSTGRES_USER;
     delete process.env.POSTGRES_PASSWORD;
-    createPostgresAdapter("postgres", {
-      type: "postgres",
-      enabled: true,
-      path: "postgres",
-      host: "db.internal",
-      port: 5432,
-      database: "app",
-      userEnv: "POSTGRES_USER",
-      passwordEnv: "POSTGRES_PASSWORD",
-      ssl: true,
-    });
+    createPostgresAdapter("postgres", { ...adapterConfig, host: "db.internal", ssl: true }, limits);
     expect(poolOptions.at(-1)).toMatchObject({
       connectionString: "postgresql://db.internal:5432/app",
       ssl: { rejectUnauthorized: false },

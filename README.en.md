@@ -146,6 +146,10 @@ auth:
 
 security:
   queryLogLevel: redacted
+  queryTimeoutMs: 30000
+  maxResultRows: 10000
+  allowedHosts: []
+  allowedOrigins: []
   rateLimit:
     enabled: true
     windowMs: 60000
@@ -175,6 +179,11 @@ Rules:
 - Final routes are assembled as `/{server.endpoint}/{adapter.path}`.
 - Secrets should be referenced with `*Env`, not committed to YAML.
 - Enabled adapters must not share the same `path`.
+- Postgres and ClickHouse queries that run longer than `security.queryTimeoutMs` are cancelled on the server. A Redis command only fails for the caller and keeps running on the server.
+- Results longer than `security.maxResultRows` are cut to that many rows, and the response says so. For Redis the count is the top-level elements of an array reply.
+- An empty `security.allowedHosts` skips the `Host` check. Once set, any other `Host` gets a 403. An entry without a port matches every port. Include the `Host` your health check and metrics scraper use: the bundled `docker-compose.yml` healthcheck uses `127.0.0.1`.
+- A request with an `Origin` header gets a 403 unless the origin is in `security.allowedOrigins`. The gateway sends no CORS response headers, so a cross-origin browser client also needs a proxy that handles CORS.
+- A ClickHouse account whose profile sets `readonly=1` refuses setting changes, so the gateway sends it no time or row limits. Put the limits in the account profile in that case.
 
 See [`config.example.yml`](./config.example.yml) for the full example.
 
@@ -190,7 +199,7 @@ Default protection policy:
 
 - `/mcp/*`: protected
 - `/metrics`: protected
-- `/health`: public
+- `/health`: public, but per-adapter details are returned only with a valid token
 
 Relevant settings:
 
@@ -213,7 +222,7 @@ Examples:
 
 ### `GET /health`
 
-Returns service and adapter health as JSON.
+Returns service and adapter health as JSON. Without a token each adapter reports only `ok`. With a valid token the response also carries `latencyMs`, `details` and `error`, as below.
 
 ```json
 {
@@ -256,6 +265,8 @@ Structured logs use `pino`.
 - `full`: stores full query or command text
 - `disable`: disables audit logging
 
+Error text returned by a backend can quote row values, so it is logged only at `full`.
+
 Recommended defaults:
 
 - development: `redacted`
@@ -265,7 +276,7 @@ Recommended defaults:
 ## Security
 
 - Do not commit bearer tokens or backend passwords.
-- Use dedicated read-only credentials per backend.
+- Use dedicated read-only credentials per backend. The gateway runs Postgres queries in a `READ ONLY` transaction and ClickHouse queries with `readonly=1`, but function calls such as `pg_terminate_backend` can only be blocked by the account's privileges.
 - Keep `queryLogLevel` at `redacted` or `minimal` in production.
 - Put the gateway behind a reverse proxy or trusted network boundary.
 - Review the Redis allowlist for your workload before production use.

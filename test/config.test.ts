@@ -58,6 +58,12 @@ adapters:
     const config = await loadConfig(filePath);
     expect(config.server.endpoint).toBe("mcp");
     expect(config.adapters.postgres?.type).toBe("postgres");
+    expect(config.security).toMatchObject({
+      queryTimeoutMs: 30000,
+      maxResultRows: 10000,
+      allowedHosts: [],
+      allowedOrigins: [],
+    });
   });
 
   it("rejects duplicate adapter paths", async () => {

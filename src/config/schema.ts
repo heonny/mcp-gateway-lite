@@ -63,6 +63,10 @@ export const appConfigSchema = z
     }),
     security: z.object({
       queryLogLevel: z.enum(["redacted", "minimal", "full", "disable"]).default("redacted"),
+      queryTimeoutMs: integerFromConfigSchema.default(30000),
+      maxResultRows: integerFromConfigSchema.default(10000),
+      allowedHosts: z.array(z.string().min(1)).default([]),
+      allowedOrigins: z.array(z.string().min(1)).default([]),
       rateLimit: z.object({
         enabled: z.boolean().default(true),
         windowMs: integerFromConfigSchema.default(60000),

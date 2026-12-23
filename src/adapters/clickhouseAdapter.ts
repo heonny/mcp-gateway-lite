@@ -1,8 +1,29 @@
 import { createClient } from "@clickhouse/client";
 import { z } from "zod";
 
-import type { AdapterInstance, ClickHouseAdapterConfig, ToolExecutionContext } from "../types.js";
+import type { AdapterInstance, ClickHouseAdapterConfig, QueryLimits, ToolExecutionContext } from "../types.js";
+import { limitRows, toToolContent } from "./resultLimit.js";
 import { validateReadOnlySql } from "./sqlGuards.js";
+
+const healthCheckTimeoutMs = 5000;
+
+type QuerySettings = Record<string, string | number>;
+
+// A ClickHouse account whose profile already sets readonly rejects the settings it may not change:
+// readonly=1 rejects every setting, readonly=2 rejects only `readonly` itself.
+function settingsFor(accountReadonly: number, limits: QueryLimits): QuerySettings {
+  if (accountReadonly === 1) {
+    return {};
+  }
+
+  const limitSettings: QuerySettings = {
+    max_execution_time: Math.ceil(limits.timeoutMs / 1000),
+    // One row over the cap is how a truncated result is told apart from a full one.
+    max_result_rows: String(limits.maxRows + 1),
+    result_overflow_mode: "break",
+  };
+  return accountReadonly === 2 ? limitSettings : { readonly: "1", ...limitSettings };
+}
 
 function recordAudit(
   context: ToolExecutionContext,
@@ -25,7 +46,7 @@ function recordAudit(
   });
 }
 
-export function createClickHouseAdapter(name: string, config: ClickHouseAdapterConfig): AdapterInstance {
+export function createClickHouseAdapter(name: string, config: ClickHouseAdapterConfig, limits: QueryLimits): AdapterInstance {
   const clientOptions: {
     url: string;
     database: string;
@@ -35,7 +56,8 @@ export function createClickHouseAdapter(name: string, config: ClickHouseAdapterC
   } = {
     url: `${config.protocol ?? "http"}://${config.host}:${config.port}`,
     database: config.database,
-    request_timeout: 5000,
+    // Slightly above the server-side limit so the server's own timeout error reaches the caller first.
+    request_timeout: limits.timeoutMs + 1000,
   };
   const username = process.env[config.userEnv];
   const password = process.env[config.passwordEnv];
@@ -46,6 +68,19 @@ export function createClickHouseAdapter(name: string, config: ClickHouseAdapterC
     clientOptions.password = password;
   }
   const client = createClient(clientOptions);
+
+  let accountReadonly: Promise<number> | undefined;
+  const resolveAccountReadonly = (): Promise<number> => {
+    accountReadonly ??= client
+      .query({ query: "SELECT getSetting('readonly') AS readonly", format: "JSONEachRow" })
+      .then((resultSet) => resultSet.json<{ readonly?: number | string }>())
+      .then((rows) => Number(rows[0]?.readonly))
+      .catch((error: unknown) => {
+        accountReadonly = undefined;
+        throw error;
+      });
+    return accountReadonly;
+  };
 
   return {
     name,
@@ -70,11 +105,15 @@ export function createClickHouseAdapter(name: string, config: ClickHouseAdapterC
           }
 
           try {
-            const resultSet = await client.query({ query: sql, format: "JSONEachRow" });
-            const rows = await resultSet.json<Record<string, unknown>>();
+            const resultSet = await client.query({
+              query: sql,
+              format: "JSONEachRow",
+              clickhouse_settings: settingsFor(await resolveAccountReadonly(), limits),
+            });
+            const { rows, truncated } = limitRows(await resultSet.json<Record<string, unknown>>(), limits.maxRows);
             recordAudit(context, sql, "ok", Date.now() - startedAt, rows.length);
             return {
-              content: [{ type: "text", text: JSON.stringify(rows, null, 2) }],
+              content: toToolContent(JSON.stringify(rows, null, 2), truncated, limits.maxRows),
             };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -93,6 +132,7 @@ export function createClickHouseAdapter(name: string, config: ClickHouseAdapterC
         const resultSet = await client.query({
           query: "SELECT currentDatabase() AS database, currentUser() AS user",
           format: "JSONEachRow",
+          abort_signal: AbortSignal.timeout(healthCheckTimeoutMs),
         });
         const rows = await resultSet.json<Record<string, unknown>>();
         return {

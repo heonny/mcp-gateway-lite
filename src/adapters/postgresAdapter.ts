@@ -1,8 +1,32 @@
-import { Pool } from "pg";
+import { Pool, type QueryConfig, type QueryResult } from "pg";
 import { z } from "zod";
 
-import type { AdapterInstance, PostgresAdapterConfig, ToolExecutionContext } from "../types.js";
+import type { AdapterInstance, PostgresAdapterConfig, QueryLimits, ToolExecutionContext } from "../types.js";
+import { limitRows, toToolContent } from "./resultLimit.js";
 import { validateReadOnlySql } from "./sqlGuards.js";
+
+// The transaction makes the server reject writes, and ROLLBACK discards any session setting the
+// statement changed, so settings do not carry over to the next request on the pooled connection.
+// Session-level advisory locks are not released by ROLLBACK. The extended protocol makes the
+// server reject more than one statement per call.
+async function runReadOnly(pool: Pool, sql: string, timeoutMs: number): Promise<QueryResult> {
+  const client = await pool.connect();
+  let rollbackError: Error | undefined;
+  try {
+    await client.query("BEGIN TRANSACTION READ ONLY");
+    await client.query(`SET LOCAL statement_timeout = ${Math.trunc(timeoutMs)}`);
+    const statement: QueryConfig & { queryMode: "extended" } = { text: sql, queryMode: "extended" };
+    return await client.query(statement);
+  } finally {
+    try {
+      await client.query("ROLLBACK");
+    } catch (error) {
+      rollbackError = error instanceof Error ? error : new Error(String(error));
+    }
+    // A connection that could not roll back may still hold the transaction, so it is destroyed instead of reused.
+    client.release(rollbackError);
+  }
+}
 
 function buildConnectionString(config: PostgresAdapterConfig): string {
   const url = new URL("postgresql://placeholder");
@@ -35,7 +59,7 @@ function recordAudit(
   });
 }
 
-export function createPostgresAdapter(name: string, config: PostgresAdapterConfig): AdapterInstance {
+export function createPostgresAdapter(name: string, config: PostgresAdapterConfig, limits: QueryLimits): AdapterInstance {
   const pool = new Pool({
     connectionString: buildConnectionString(config),
     ssl: config.ssl ? { rejectUnauthorized: false } : false,
@@ -70,10 +94,11 @@ export function createPostgresAdapter(name: string, config: PostgresAdapterConfi
           }
 
           try {
-            const result = await pool.query(sql);
+            const result = await runReadOnly(pool, sql, limits.timeoutMs);
+            const { rows, truncated } = limitRows(result.rows as unknown[], limits.maxRows);
             recordAudit(context, sql, "ok", Date.now() - startedAt, result.rowCount ?? result.rows.length);
             return {
-              content: [{ type: "text", text: JSON.stringify(result.rows, null, 2) }],
+              content: toToolContent(JSON.stringify(rows, null, 2), truncated, limits.maxRows),
             };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

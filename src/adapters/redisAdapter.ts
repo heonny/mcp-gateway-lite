@@ -1,7 +1,8 @@
 import { createClient } from "redis";
 import { z } from "zod";
 
-import type { AdapterInstance, RedisAdapterConfig, ToolExecutionContext } from "../types.js";
+import type { AdapterInstance, QueryLimits, RedisAdapterConfig, ToolExecutionContext } from "../types.js";
+import { toToolContent } from "./resultLimit.js";
 import { validateRedisCommand } from "./redisGuards.js";
 
 function normalizeRedisResult(result: unknown): string {
@@ -29,7 +30,7 @@ function recordAudit(
   });
 }
 
-export function createRedisAdapter(name: string, config: RedisAdapterConfig): AdapterInstance {
+export function createRedisAdapter(name: string, config: RedisAdapterConfig, limits: QueryLimits): AdapterInstance {
   const clientOptions: {
     url: string;
     password?: string;
@@ -91,11 +92,19 @@ export function createRedisAdapter(name: string, config: RedisAdapterConfig): Ad
 
           try {
             await connectPromise;
-            const result = await client.sendCommand(tokens);
+            // Without rejectInFlight the timeout only covers a command still waiting to be written.
+            // Redis keeps running a command that was already sent; only the caller is released.
+            const result = await client.sendCommand(tokens, { timeout: limits.timeoutMs, rejectInFlight: true });
             const resultCount = Array.isArray(result) ? result.length : result == null ? 0 : 1;
+            const truncated = Array.isArray(result) && result.length > limits.maxRows;
             recordAudit(context, command, "ok", Date.now() - startedAt, resultCount);
             return {
-              content: [{ type: "text", text: normalizeRedisResult(result) }],
+              content: toToolContent(
+                normalizeRedisResult(truncated ? result.slice(0, limits.maxRows) : result),
+                truncated,
+                limits.maxRows,
+                "elements",
+              ),
             };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
